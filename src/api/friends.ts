@@ -1,153 +1,80 @@
 import { apiClient } from './client';
+import type { Idea } from './idea';
 
-// ===== 친구 신청 =====
+// 백엔드 실제 코드(FriendController/DTO) 기준 — 명세서와 필드 이름, 응답 본문 유무가 다름
+
+// ===== 친구 신청 (201, 본문 없음) =====
 export interface FriendRequestBody {
   receiverId: number;
 }
 
-export interface FriendRequestResponse {
-  friendRequestId: number;
-  senderId: number;
-  receiverId: number;
-  status: 'PENDING' | 'ACCEPTED' | 'REJECTED';
-  createdAt: string;
-}
-
-export const postFriendRequest = async (
-  request: FriendRequestBody,
-): Promise<FriendRequestResponse> => {
-  const { data } = await apiClient.post<FriendRequestResponse>('/api/friends/requests', request);
-  return data;
+export const postFriendRequest = async (request: FriendRequestBody): Promise<void> => {
+  await apiClient.post('/api/friends/requests', request);
 };
 
 // ===== 친구 목록 조회 =====
 export interface Friend {
   memberId: number;
   nickname: string;
-  profileImageUrl: string;
-  friendSince: string;
+  profileImageUrl: string | null;
 }
 
-export interface FriendsResponse {
-  friends: Friend[];
-}
-
-export const getFriends = async (): Promise<FriendsResponse> => {
-  const { data } = await apiClient.get<FriendsResponse>('/api/friends');
+export const getFriends = async (): Promise<Friend[]> => {
+  const { data } = await apiClient.get<Friend[]>('/api/friends');
   return data;
 };
 
-// ===== 친구 삭제 =====
-export interface DeleteFriendResponse {
-  message: string;
-}
-
-export const deleteFriend = async (friendId: number): Promise<DeleteFriendResponse> => {
-  const { data } = await apiClient.delete<DeleteFriendResponse>(`/api/friends/${friendId}`);
-  return data;
+// ===== 친구 삭제 (204) =====
+export const deleteFriend = async (friendId: number): Promise<void> => {
+  await apiClient.delete(`/api/friends/${friendId}`);
 };
 
-// ===== 친구 요청 취소(보낸 요청) =====
-// 명세 표에는 "Query Parameter"로 적혀있지만 URL 패턴은 /friends/requests/{requestId}라서
-// 다른 엔드포인트들과 동일하게 path variable로 처리함
-export interface CancelFriendRequestResponse {
+// ===== 보낸 친구 요청 목록 =====
+export interface SentFriendRequest {
   requestId: number;
-  message: string;
-  cancelledAt: string;
-}
-
-export const deleteFriendRequest = async (
-  requestId: number,
-): Promise<CancelFriendRequestResponse> => {
-  const { data } = await apiClient.delete<CancelFriendRequestResponse>(
-    `/api/friends/requests/${requestId}`,
-  );
-  return data;
-};
-
-// ===== 친구 카드 목록 조회 =====
-export interface FriendCard {
-  cardId: number;
-  title: string;
-  thumbnailUrl: string;
-  likedByMe: boolean;
-  updatedAt: string;
-}
-
-export interface FriendCardsResponse {
-  friendId: number;
-  friendNickname: string;
-  cards: FriendCard[];
-  // 공개된 카드가 없는 경우에만 내려옴
-  message?: string;
-}
-
-export const getFriendCards = async (friendId: number): Promise<FriendCardsResponse> => {
-  const { data } = await apiClient.get<FriendCardsResponse>(`/api/friends/${friendId}/cards`);
-  return data;
-};
-
-// ===== 친구 카드(아이디어) 상세 조회 =====
-// 친구 도메인 전용 상세 조회 API는 따로 없고, idea 도메인의 "idea 상세 조회"를 그대로 재사용함.
-// → api/idea.ts의 getIdea를 그대로 쓰면 됨 (여기 별도로 만들었던 중복 함수는 정리함)
-
-// ===== 친구 요청 확인(받은 요청 목록) =====
-export interface ReceivedFriendRequest {
-  requestId: number;
-  senderId: number;
-  senderNickname: string;
-  // 명세 예시 중 일부 항목에만 존재해서 선택값으로 처리
-  senderUniversity?: string;
-  senderProfileImageUrl: string;
-  status: 'PENDING' | 'ACCEPTED' | 'REJECTED';
+  receiverId: number;
+  receiverNickname: string;
+  receiverProfileImageUrl: string | null;
   createdAt: string;
 }
 
-export interface ReceivedFriendRequestsResponse {
-  friendRequests: ReceivedFriendRequest[];
-}
-
-export const getReceivedFriendRequests = async (): Promise<ReceivedFriendRequestsResponse> => {
-  const { data } = await apiClient.get<ReceivedFriendRequestsResponse>(
-    '/api/friends/requests/received',
-  );
+export const getSentFriendRequests = async (): Promise<SentFriendRequest[]> => {
+  const { data } = await apiClient.get<SentFriendRequest[]>('/api/friends/requests/sent');
   return data;
 };
 
-// ===== 친구 요청 수락 =====
-export interface AcceptFriendRequestResponse {
+// ===== 보낸 친구 요청 취소 (204) =====
+export const deleteFriendRequest = async (requestId: number): Promise<void> => {
+  await apiClient.delete(`/api/friends/requests/${requestId}`);
+};
+
+// ===== 받은 친구 요청 목록 =====
+export interface ReceivedFriendRequest {
   requestId: number;
-  senderId: number;
-  receiverId: number;
-  status: 'ACCEPTED';
-  message: string;
-  acceptedAt: string;
+  requesterId: number;
+  nickname: string;
+  profileImageUrl: string | null;
+  createdAt: string;
 }
 
-export const patchAcceptFriendRequest = async (
-  requestId: number,
-): Promise<AcceptFriendRequestResponse> => {
-  const { data } = await apiClient.patch<AcceptFriendRequestResponse>(
-    `/api/friends/requests/${requestId}/accept`,
-  );
+export const getReceivedFriendRequests = async (): Promise<ReceivedFriendRequest[]> => {
+  const { data } = await apiClient.get<ReceivedFriendRequest[]>('/api/friends/requests/received');
   return data;
 };
 
-// ===== 친구 요청 거절 =====
-export interface RejectFriendRequestResponse {
-  requestId: number;
-  senderId: number;
-  receiverId: number;
-  status: 'REJECTED';
-  message: string;
-  rejectedAt: string;
-}
+// ===== 친구 요청 수락 / 거절 (204) =====
+export const patchAcceptFriendRequest = async (requestId: number): Promise<void> => {
+  await apiClient.patch(`/api/friends/requests/${requestId}/accept`);
+};
 
-export const patchRejectFriendRequest = async (
-  requestId: number,
-): Promise<RejectFriendRequestResponse> => {
-  const { data } = await apiClient.patch<RejectFriendRequestResponse>(
-    `/api/friends/requests/${requestId}/reject`,
-  );
+export const patchRejectFriendRequest = async (requestId: number): Promise<void> => {
+  await apiClient.patch(`/api/friends/requests/${requestId}/reject`);
+};
+
+// ===== 친구의 공개 아이디어 목록 (최신순) =====
+export const getFriendIdeas = async (friendId: number): Promise<Idea[]> => {
+  const { data } = await apiClient.get<Idea[]>(`/api/friends/${friendId}/ideas`);
   return data;
 };
+
+// 친구 아이디어 상세는 idea 도메인의 getIdea를 그대로 씀

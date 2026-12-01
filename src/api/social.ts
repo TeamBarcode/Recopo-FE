@@ -1,157 +1,71 @@
 import { apiClient } from './client';
 
-// ===== 좋아요 =====
+// ===== 좋아요 / 취소 / 상태 조회 =====
 export interface IdeaLikeResponse {
   ideaId: number;
   liked: boolean;
   likeCount: number;
 }
 
-// 명세상 "다시 누르면 좋아요 취소됨"이라고 되어있어 POST 자체가 토글로 동작할 수도 있음
-// — 실제 연동 시 DELETE(deleteIdeaLike)를 계속 써야 하는지 확인 필요
 export const postIdeaLike = async (ideaId: number): Promise<IdeaLikeResponse> => {
   const { data } = await apiClient.post<IdeaLikeResponse>(`/api/ideas/${ideaId}/likes`);
   return data;
 };
 
-// ===== 좋아요 취소 =====
-// 명세 예시 응답 필드가 cardId로 되어있음(좋아요 쪽은 ideaId) — 스펙 오타로 보이나 일단 그대로 반영,
-// 연동 시 실제 응답 필드명 확인 필요
-export interface IdeaUnlikeResponse {
-  cardId: number;
-  liked: boolean;
-  likeCount: number;
-}
+export const deleteIdeaLike = async (ideaId: number): Promise<IdeaLikeResponse> => {
+  const { data } = await apiClient.delete<IdeaLikeResponse>(`/api/ideas/${ideaId}/likes`);
+  return data;
+};
 
-export const deleteIdeaLike = async (ideaId: number): Promise<IdeaUnlikeResponse> => {
-  const { data } = await apiClient.delete<IdeaUnlikeResponse>(`/api/ideas/${ideaId}/likes`);
+export const getIdeaLikeStatus = async (ideaId: number): Promise<IdeaLikeResponse> => {
+  const { data } = await apiClient.get<IdeaLikeResponse>(`/api/ideas/${ideaId}/likes`);
   return data;
 };
 
 // ===== 댓글 목록 =====
-export interface Reply {
-  replyId: number;
-  writerId: number;
-  writerNickname: string;
-  writerProfileImageUrl: string;
-  content: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface Comment {
+// 서버는 댓글과 답글을 parentCommentId가 섞인 한 줄짜리 배열로 내려줘서, 여기서 댓글 아래에 답글을 묶음
+export interface CommentResponse {
   commentId: number;
-  writerId: number;
-  writerNickname: string;
-  writerProfileImageUrl: string;
+  memberId: number;
+  nickname: string;
+  profileImageUrl: string | null;
   content: string;
   createdAt: string;
-  updatedAt: string;
-  replies: Reply[];
+  updatedAt: string | null;
+  parentCommentId?: number | null;
 }
 
-export interface IdeaCommentsResponse {
-  ideaId: number;
-  comments: Comment[];
-  // 댓글이 하나도 없을 때만 내려옴
-  message?: string;
+export interface Comment extends CommentResponse {
+  replies: CommentResponse[];
 }
 
-// 명세와 실제 서버 응답이 달라서 둘 다 읽도록 맞춤 (백엔드 확인 필요)
-// - 명세: { ideaId, comments: [{ writerId, writerNickname, writerProfileImageUrl, replies }] }
-// - 실제: [{ memberId, nickname, profileImageUrl }] 배열 (replies 없음)
-type RawAuthor = {
-  writerId?: number;
-  writerNickname?: string;
-  writerProfileImageUrl?: string;
-  memberId?: number;
-  nickname?: string;
-  profileImageUrl?: string;
+export const getIdeaComments = async (ideaId: number): Promise<Comment[]> => {
+  const { data } = await apiClient.get<CommentResponse[]>(`/api/ideas/${ideaId}/comments`);
+
+  return data
+    .filter((comment) => !comment.parentCommentId)
+    .map((comment) => ({
+      ...comment,
+      replies: data.filter((reply) => reply.parentCommentId === comment.commentId),
+    }));
 };
 
-type RawReply = Omit<Reply, 'writerId' | 'writerNickname' | 'writerProfileImageUrl'> & RawAuthor;
-type RawComment = Omit<Comment, 'writerId' | 'writerNickname' | 'writerProfileImageUrl' | 'replies'> &
-  RawAuthor & { replies?: RawReply[] };
-
-const normalizeAuthor = (raw: RawAuthor) => ({
-  writerId: (raw.writerId ?? raw.memberId) as number,
-  writerNickname: (raw.writerNickname ?? raw.nickname ?? '') as string,
-  writerProfileImageUrl: (raw.writerProfileImageUrl ?? raw.profileImageUrl ?? '') as string,
-});
-
-const normalizeReply = (raw: RawReply): Reply => ({ ...raw, ...normalizeAuthor(raw) });
-
-const normalizeComment = (raw: RawComment): Comment => ({
-  ...raw,
-  ...normalizeAuthor(raw),
-  replies: (raw.replies ?? []).map(normalizeReply),
-});
-
-export const getIdeaComments = async (ideaId: number): Promise<IdeaCommentsResponse> => {
-  const { data } = await apiClient.get<IdeaCommentsResponse | RawComment[]>(
-    `/api/ideas/${ideaId}/comments`,
-  );
-
-  const rawComments = Array.isArray(data) ? data : ((data?.comments ?? []) as RawComment[]);
-  return { ideaId, comments: rawComments.map(normalizeComment) };
-};
-
-// ===== 댓글 작성 =====
+// ===== 댓글 / 답글 작성 =====
+// 답글은 parentCommentId를 같이 보냄 (답글의 답글은 서버가 막음)
 export interface CreateCommentRequest {
   content: string;
-}
-
-export interface CreateCommentResponse {
-  commentId: number;
-  ideaId: number;
-  writerId: number;
-  content: string;
-  createdAt: string;
-  updatedAt: string;
+  parentCommentId?: number;
 }
 
 export const postIdeaComment = async (
   ideaId: number,
   request: CreateCommentRequest,
-): Promise<CreateCommentResponse> => {
-  const { data } = await apiClient.post<CreateCommentResponse>(
-    `/api/ideas/${ideaId}/comments`,
-    request,
-  );
+): Promise<CommentResponse> => {
+  const { data } = await apiClient.post<CommentResponse>(`/api/ideas/${ideaId}/comments`, request);
   return data;
 };
 
-// ===== 댓글 삭제 =====
-export interface DeleteCommentResponse {
-  message: string;
-}
-
-export const deleteComment = async (commentId: number): Promise<DeleteCommentResponse> => {
-  const { data } = await apiClient.delete<DeleteCommentResponse>(`/api/comments/${commentId}`);
-  return data;
-};
-
-// ===== 답글 달기 =====
-export interface CreateReplyRequest {
-  content: string;
-}
-
-export interface CreateReplyResponse {
-  replyId: number;
-  parentCommentId: number;
-  writerId: number;
-  content: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export const postCommentReply = async (
-  commentId: number,
-  request: CreateReplyRequest,
-): Promise<CreateReplyResponse> => {
-  const { data } = await apiClient.post<CreateReplyResponse>(
-    `/api/comments/${commentId}/replies`,
-    request,
-  );
-  return data;
+// ===== 댓글 / 답글 삭제 (204) =====
+export const deleteComment = async (commentId: number): Promise<void> => {
+  await apiClient.delete(`/api/comments/${commentId}`);
 };

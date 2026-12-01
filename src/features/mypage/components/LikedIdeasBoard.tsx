@@ -37,7 +37,7 @@ function LikedIdeasBoard() {
             getLikedIdeas().then(setLikedIdeas),
             // 친구 목록은 프로필 사진/클릭 이동용 부가 정보라 실패해도 목록 자체는 보여줌
             getFriends()
-                .then(({ friends }) => {
+                .then((friends) => {
                     const map: Record<number, Friend> = {};
                     friends.forEach((friend) => {
                         map[friend.memberId] = friend;
@@ -114,7 +114,7 @@ function LikedIdeasBoard() {
                                     navigate(`/friends?friendId=${idea.memberId}`);
                                 }}
                             >
-                                <Avatar src={author?.profileImageUrl} size="sm" />
+                                <Avatar src={author?.profileImageUrl ?? undefined} size="sm" />
                                 <Nickname>{author?.nickname ?? idea.nickname}</Nickname>
                             </AuthorGroup>
 
