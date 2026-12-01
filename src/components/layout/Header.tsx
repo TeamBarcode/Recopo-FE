@@ -1,4 +1,4 @@
-import { NavLink } from 'react-router-dom';
+import { NavLink, useLocation } from 'react-router-dom';
 import styled from 'styled-components';
 
 import notificationIcon from '@/assets/notification.svg';
@@ -8,24 +8,46 @@ import { tokens } from '@/styles/tokens';
 import { getMe } from '@/api/member';
 import { useMyProfileStore } from '@/store/myProfileStore';
 import NotificationPanel from './NotificationPanel';
-import { useEffect, useRef, useState } from 'react';
-import { hasUnreadNotification } from '@/mocks/notifications';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { fetchLatestUnreadNotificationId } from '@/mocks/notifications';
 
 function Header() {
   const profile = useMyProfileStore((state) => state.profile);
   const setProfile = useMyProfileStore((state) => state.setProfile);
   const [isNotificationOpen, setIsNotificationOpen] = useState(false);
-  const [hasUnread, setHasUnread] = useState(hasUnreadNotification());
+  const [hasUnread, setHasUnread] = useState(false);
   const notificationRef = useRef<HTMLDivElement>(null);
+  const { pathname } = useLocation();
+  // 알림창에서 이미 확인한 알림 번호 — 이보다 새 알림이 있을 때만 빨간 점을 켬
+  const seenNotificationIdRef = useRef(0);
+  const latestUnreadIdRef = useRef(0);
 
   // 알림창을 열어보는 순간(안의 알림을 클릭하기 전이라도) 빨간 뱃지는 사라짐
   const handleToggleNotification = () => {
     setIsNotificationOpen((prev) => {
       const next = !prev;
-      if (next) setHasUnread(false);
+      if (next) {
+        setHasUnread(false);
+        seenNotificationIdRef.current = latestUnreadIdRef.current;
+      }
       return next;
     });
   };
+
+  const handleNotificationsLoaded = useCallback((notificationIds: number[]) => {
+    seenNotificationIdRef.current = Math.max(seenNotificationIdRef.current, ...notificationIds);
+    setHasUnread(false);
+  }, []);
+
+  // 화면을 옮길 때마다 새 알림이 왔는지 확인함 (실패하면 점을 바꾸지 않고 무시)
+  useEffect(() => {
+    fetchLatestUnreadNotificationId()
+      .then((latestId) => {
+        latestUnreadIdRef.current = latestId ?? 0;
+        setHasUnread(latestId !== null && latestId > seenNotificationIdRef.current);
+      })
+      .catch(() => {});
+  }, [pathname]);
 
   useEffect(() => {
     // 실패해도 헤더는 기본 프로필 이미지로 보여주면 되므로 에러 UI 없이 무시함
@@ -100,7 +122,10 @@ function Header() {
           />
           {hasUnread && <NotificationDot />}
           {isNotificationOpen && (
-            <NotificationPanel onNavigate={() => setIsNotificationOpen(false)} />
+            <NotificationPanel
+              onNavigate={() => setIsNotificationOpen(false)}
+              onLoaded={handleNotificationsLoaded}
+            />
           )}
         </NotificationWrapper>
 

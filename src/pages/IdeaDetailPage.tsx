@@ -26,10 +26,6 @@ import clipIcon from '@/assets/idea-clip.svg';
 import visibilityPublicIcon from '@/assets/idea-visibility-public.svg';
 import visibilityPrivateIcon from '@/assets/idea-visibility-private.svg';
 
-// 백엔드에 답글(대댓글) API가 아직 없어서(POST /comments/{id}/replies 가 500) 답글 버튼과 입력창을 숨김
-// — 서버에 구현되면 true로 바꾸면 됨
-const REPLIES_SUPPORTED = false;
-
 const formatCount = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(n));
 
 // 댓글 개수엔 답글도 포함해서 세야 함
@@ -299,16 +295,18 @@ function CommentSection({ ideaId, comments, highlightCommentId, onCommentsChange
         }, '답글 등록에 실패했어요.\n다시 시도해주세요');
     };
 
-    // 답글 삭제 mock API가 따로 없어서 로컬 상태에서만 제거
-    const handleDeleteReply = (commentId: string, replyId: string) => {
-        onCommentsChange(
-            comments.map((comment) =>
-                comment.id === commentId
-                    ? { ...comment, replies: comment.replies.filter((reply) => reply.id !== replyId) }
-                    : comment,
-            ),
-        );
-    };
+    // 서버에서 답글은 댓글과 같은 삭제 API를 씀
+    const handleDeleteReply = (commentId: string, replyId: string) =>
+        runGuarded(async () => {
+            await deleteMockComment(replyId);
+            onCommentsChange(
+                comments.map((comment) =>
+                    comment.id === commentId
+                        ? { ...comment, replies: comment.replies.filter((reply) => reply.id !== replyId) }
+                        : comment,
+                ),
+            );
+        }, '답글 삭제에 실패했어요.\n다시 시도해주세요');
 
     return (
         <CommentWrapper>
@@ -327,21 +325,25 @@ function CommentSection({ ideaId, comments, highlightCommentId, onCommentsChange
                             <CommentDate>{comment.createdAt}</CommentDate>
                         </CommentHeader>
                         <CommentContent>{comment.content}</CommentContent>
-                        {REPLIES_SUPPORTED && (
-                            <CommentActions>
-                                <Button
-                                    variant="text"
-                                    onClick={() =>
-                                        setOpenReplyCommentId((prev) => (prev === comment.id ? null : comment.id))
-                                    }
-                                >
-                                    답글
-                                </Button>
-                            </CommentActions>
-                        )}
+                        <CommentActions>
+                            <Button
+                                variant="text"
+                                onClick={() =>
+                                    setOpenReplyCommentId((prev) => (prev === comment.id ? null : comment.id))
+                                }
+                            >
+                                답글
+                            </Button>
+                        </CommentActions>
 
                         {comment.replies.map((reply) => (
-                            <ReplyItem key={reply.id}>
+                            <ReplyItem
+                                key={reply.id}
+                                ref={(el) => {
+                                    commentRefs.current[reply.id] = el;
+                                }}
+                                $highlight={reply.id === activeHighlightId}
+                            >
                                 <Avatar size="xs" src={reply.authorProfileImageUrl} />
                                 <CommentBody>
                                     <CommentHeader>
@@ -374,7 +376,7 @@ function CommentSection({ ideaId, comments, highlightCommentId, onCommentsChange
                             </ReplyItem>
                         ))}
 
-                        {REPLIES_SUPPORTED && openReplyCommentId === comment.id && (
+                        {openReplyCommentId === comment.id && (
                             <ReplyInputRow>
                                 <Avatar size="xs" src={profile?.profileImageUrl ?? undefined} />
                                 <PillInput
@@ -700,11 +702,14 @@ const CommentActions = styled.div`
     margin-top: 6px;
 `;
 
-const ReplyItem = styled.div`
+const ReplyItem = styled.div<{ $highlight?: boolean }>`
     display: flex;
     gap: 10px;
     margin-top: 12px;
     margin-left: 20px;
+    border-radius: ${tokens.radius.xs};
+    background-color: ${({ $highlight }) => ($highlight ? '#FFF6D9' : 'transparent')};
+    transition: background-color 1s ease;
 `;
 
 const ReplyInputRow = styled.div`
