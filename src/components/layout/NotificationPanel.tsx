@@ -5,14 +5,17 @@ import styled from 'styled-components';
 import { tokens } from '@/styles/tokens';
 import {
     fetchMockNotifications,
+    getMockNotificationPath,
     markMockNotificationRead,
     markAllMockNotificationsRead,
-    mockNotifications,
 } from '@/mocks/notifications';
 import type { Notification } from '@/mocks/notifications';
 import { acceptMockFriendRequest, rejectMockFriendRequest } from '@/mocks/friends';
+import { useFriendsRefreshStore } from '@/store/friendsRefreshStore';
+import { getApiErrorMessage } from '@/utils/apiError';
 import Avatar from '@/components/common/Avatar';
 import Loading from '@/components/common/Loading';
+import ErrorState from '@/components/common/ErrorState';
 import Modal from '@/components/common/Modal';
 import acceptIcon from '@/assets/notification-accept.svg';
 import rejectIcon from '@/assets/notification-reject.svg';
@@ -20,7 +23,12 @@ import chevronIcon from '@/assets/notification-chevron.svg';
 
 interface NotificationPanelProps {
     onNavigate: () => void;
+    // 알림창에서 목록을 확인했음을 헤더에 알림 (빨간 점이 다시 켜지지 않게)
+    onLoaded: (notificationIds: number[]) => void;
 }
+
+// "더 많이 보기"를 누르기 전에 보여줄 개수
+const PREVIEW_COUNT = 5;
 
 type GroupLabel = '오늘' | '어제' | '그저께' | '최근 7일' | '예전';
 
@@ -66,20 +74,22 @@ function NotificationMessageContent({ notification }: { notification: Notificati
         case 'FRIEND_REQUEST_RECEIVED':
             return <>{actor}<LightText>님이 친구 요청을 보냈어요</LightText></>;
         case 'IDEA_LIKED':
-            return <>{actor}<LightText>님이 회원님의 아이디어를 좋아해요: </LightText><TargetText>{notification.ideaTitle}</TargetText></>;
+            return notification.ideaTitle
+                ? <>{actor}<LightText>님이 회원님의 아이디어를 좋아해요: </LightText><TargetText>{notification.ideaTitle}</TargetText></>
+                : <>{actor}<LightText>님이 회원님의 아이디어를 좋아해요</LightText></>;
         case 'IDEA_COMMENTED':
-            return <>{actor}<LightText>님이 남긴 댓글: </LightText><TargetText>{notification.commentContent}</TargetText></>;
+            return <>{actor}<LightText>님이 댓글을 남겼어요</LightText></>;
         case 'REPLY_ADDED':
-            return <>{actor}<LightText>님의 답글: </LightText><TargetText>{notification.commentContent}</TargetText></>;
+            return <>{actor}<LightText>님이 답글을 남겼어요</LightText></>;
         default:
             return null;
     }
 }
 
-function NotificationPanel({ onNavigate }: NotificationPanelProps) {
+function NotificationPanel({ onNavigate, onLoaded }: NotificationPanelProps) {
     const navigate = useNavigate();
+    const refreshFriends = useFriendsRefreshStore((state) => state.refreshFriends);
     const [notifications, setNotifications] = useState<Notification[]>([]);
-    const [hasMore, setHasMore] = useState(false);
     // "더 보기"를 누르기 전까지는 스크롤 자체가 생기면 안 되므로, 누른 뒤에만 패널 높이를 제한함
     const [isExpanded, setIsExpanded] = useState(false);
     // "더 보기"를 누르기 직전(=5개만 보이던 상태)의 실제 렌더링 높이를 그대로 고정값으로 씀 —
@@ -87,79 +97,79 @@ function NotificationPanel({ onNavigate }: NotificationPanelProps) {
     const [fixedHeight, setFixedHeight] = useState<number | null>(null);
     const listScrollRef = useRef<HTMLDivElement>(null);
     const [actionTarget, setActionTarget] = useState<{ notification: Notification; action: 'accept' | 'reject' } | null>(null);
-    const [isActionFailedModalOpen, setIsActionFailedModalOpen] = useState(false);
-    const [isClickFailedModalOpen, setIsClickFailedModalOpen] = useState(false);
+    const [failedMessage, setFailedMessage] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(true);
-    const [isLoadingMore, setIsLoadingMore] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [retryCount, setRetryCount] = useState(0);
     // 알림 항목마다 독립적으로 연타 방지해야 해서(다른 알림은 계속 클릭 가능해야 함) id를 담는 Set으로 관리
     const processingNotificationIdsRef = useRef<Set<string>>(new Set());
     const isActionProcessingRef = useRef(false);
+    const isMarkingAllRef = useRef(false);
 
     useEffect(() => {
-        fetchMockNotifications(1).then(({ notifications: list, hasMore: more }) => {
-            setNotifications(list);
-            setHasMore(more);
-            setIsLoading(false);
-        });
-    }, []);
+        let isStale = false;
+        fetchMockNotifications()
+            .then((list) => {
+                if (isStale) return;
+                setError(null);
+                setNotifications(list);
+                setIsLoading(false);
+                onLoaded(list.map((n) => Number(n.id)));
+            })
+            .catch(() => {
+                if (isStale) return;
+                setError('알림을 불러오지 못했어요');
+                setIsLoading(false);
+            });
+        return () => {
+            isStale = true;
+        };
+    }, [retryCount, onLoaded]);
 
-    // 남은 알림을 한 번에 전부 불러옴 — 이후엔 패널 안에서 스크롤로 전부 확인 가능
-    const handleLoadMore = async () => {
+    // 전체 목록은 이미 받아왔으므로, 숨겨둔 나머지를 펼쳐서 패널 안에서 스크롤로 확인하게 함
+    const handleLoadMore = () => {
         if (listScrollRef.current) {
             setFixedHeight(listScrollRef.current.offsetHeight);
         }
-        setIsLoadingMore(true);
-        const { notifications: list, hasMore: more } = await fetchMockNotifications(1, mockNotifications.length);
-        setNotifications(list);
-        setHasMore(more);
         setIsExpanded(true);
-        setIsLoadingMore(false);
     };
 
     const handleMarkAllRead = async () => {
-        await markAllMockNotificationsRead();
-        setNotifications([]);
-        setHasMore(false);
+        if (isMarkingAllRef.current) return;
+        isMarkingAllRef.current = true;
+        try {
+            await markAllMockNotificationsRead();
+            // 아직 처리하지 않은 친구 요청은 남겨둠
+            setNotifications((prev) => prev.filter((n) => n.type === 'FRIEND_REQUEST_RECEIVED'));
+        } catch {
+            setFailedMessage('처리에 실패했어요.\n다시 시도해주세요');
+        } finally {
+            isMarkingAllRef.current = false;
+        }
     };
 
-    // 알림 클릭 시: 목록에서 제거 + 타입별로 관련 화면으로 이동
+    // 알림 클릭 시: 읽음 처리 후 목록에서 제거 + 타입별로 관련 화면으로 이동
     const handleClickNotification = async (notification: Notification) => {
+        // 친구 요청은 눌러서 사라지면 수락할 방법이 없어지므로 수락/거절 버튼으로만 처리
+        if (notification.type === 'FRIEND_REQUEST_RECEIVED') return;
         if (processingNotificationIdsRef.current.has(notification.id)) return;
         processingNotificationIdsRef.current.add(notification.id);
 
+        let path: string | null;
         try {
+            path = await getMockNotificationPath(notification);
             await markMockNotificationRead(notification.id);
         } catch {
-            setIsClickFailedModalOpen(true);
+            setFailedMessage('처리에 실패했어요.\n다시 시도해주세요');
             return;
         } finally {
             processingNotificationIdsRef.current.delete(notification.id);
         }
         setNotifications((prev) => prev.filter((n) => n.id !== notification.id));
 
-        switch (notification.type) {
-            case 'FRIEND_REQUEST_ACCEPTED':
-                if (notification.friendId) {
-                    navigate(`/friends?friendId=${notification.friendId}`);
-                    onNavigate();
-                }
-                break;
-            case 'IDEA_LIKED':
-                if (notification.ideaId) {
-                    navigate(`/ideas/${notification.ideaId}`);
-                    onNavigate();
-                }
-                break;
-            case 'IDEA_COMMENTED':
-            case 'REPLY_ADDED':
-                if (notification.ideaId) {
-                    const commentParam = notification.commentId ? `&commentId=${notification.commentId}` : '';
-                    navigate(`/ideas/${notification.ideaId}?openComments=1${commentParam}`);
-                    onNavigate();
-                }
-                break;
-            default:
-                break;
+        if (path) {
+            navigate(path);
+            onNavigate();
         }
     };
 
@@ -181,27 +191,28 @@ function NotificationPanel({ onNavigate }: NotificationPanelProps) {
         setActionTarget(null);
         try {
             if (action === 'accept') {
-                await acceptMockFriendRequest(notification.relatedRequestId, {
-                    userId: notification.actorUserId ?? notification.actorNickname,
-                    nickname: notification.actorNickname,
-                    profileImageUrl: notification.actorProfileImageUrl,
-                });
+                await acceptMockFriendRequest(notification.relatedRequestId);
+                refreshFriends();
             } else {
                 await rejectMockFriendRequest(notification.relatedRequestId);
             }
-            await markMockNotificationRead(notification.id);
+            // 수락/거절하면 서버가 이 알림을 지우므로 읽음 처리는 따로 하지 않음
             setNotifications((prev) => prev.filter((n) => n.id !== notification.id));
-        } catch {
-            setIsActionFailedModalOpen(true);
+        } catch (err) {
+            setFailedMessage(getApiErrorMessage(err, '처리에 실패했어요.\n다시 시도해주세요'));
+            // 상대가 요청을 취소한 경우 등을 반영하도록 목록을 다시 불러옴
+            setRetryCount((count) => count + 1);
         } finally {
             isActionProcessingRef.current = false;
         }
     };
 
-    const groups = groupNotifications(notifications);
+    const visibleNotifications = isExpanded ? notifications : notifications.slice(0, PREVIEW_COUNT);
+    const hasMore = !isExpanded && notifications.length > PREVIEW_COUNT;
+    const groups = groupNotifications(visibleNotifications);
 
     const confirmMessage = actionTarget
-        ? `${actionTarget.notification.actorNickname}(@${actionTarget.notification.actorUserId ?? ''})님의 친구 요청을 ${
+        ? `${actionTarget.notification.actorNickname}님의 친구 요청을 ${
               actionTarget.action === 'accept' ? '수락할까요?' : '정말 거절하시겠어요?'
           }`
         : '';
@@ -220,9 +231,18 @@ function NotificationPanel({ onNavigate }: NotificationPanelProps) {
             <ListScroll ref={listScrollRef} $expanded={isExpanded} $fixedHeight={fixedHeight ?? undefined}>
                 {isLoading && <Loading size={36} label="" minHeight="80px" />}
 
-                {!isLoading && groups.length === 0 && <EmptyText>알림이 없어요</EmptyText>}
+                {error && (
+                    <ErrorState
+                        title={error}
+                        actionLabel="다시 시도"
+                        onAction={() => setRetryCount((count) => count + 1)}
+                        minHeight="120px"
+                    />
+                )}
 
-                {!isLoading && groups.map((group) => (
+                {!isLoading && !error && groups.length === 0 && <EmptyText>알림이 없어요</EmptyText>}
+
+                {!isLoading && !error && groups.map((group) => (
                     <Group key={group.label}>
                         <GroupLabelText>{group.label}</GroupLabelText>
                         {group.items.map((notification) => {
@@ -232,6 +252,7 @@ function NotificationPanel({ onNavigate }: NotificationPanelProps) {
                             return (
                                 <NotificationRow
                                     key={notification.id}
+                                    $clickable={notification.type !== 'FRIEND_REQUEST_RECEIVED'}
                                     onClick={() => handleClickNotification(notification)}
                                 >
                                     <Avatar size="sm" src={notification.actorProfileImageUrl} />
@@ -262,9 +283,7 @@ function NotificationPanel({ onNavigate }: NotificationPanelProps) {
                     </Group>
                 ))}
 
-                {isLoadingMore && <Loading size={28} label="" minHeight="40px" />}
-
-                {!isLoadingMore && hasMore && (
+                {!error && hasMore && (
                     <LoadMoreButton type="button" onClick={handleLoadMore}>
                         더 많이 보기 <img src={chevronIcon} alt="" />
                     </LoadMoreButton>
@@ -280,16 +299,9 @@ function NotificationPanel({ onNavigate }: NotificationPanelProps) {
             />
             <Modal
                 type="confirm"
-                isOpen={isActionFailedModalOpen}
-                onClose={() => setIsActionFailedModalOpen(false)}
-                message={'처리에 실패했어요.\n다시 시도해주세요'}
-                cancelText="닫기"
-            />
-            <Modal
-                type="confirm"
-                isOpen={isClickFailedModalOpen}
-                onClose={() => setIsClickFailedModalOpen(false)}
-                message={'처리에 실패했어요.\n다시 시도해주세요'}
+                isOpen={failedMessage !== null}
+                onClose={() => setFailedMessage(null)}
+                message={failedMessage ?? ''}
                 cancelText="닫기"
             />
         </Panel>
@@ -405,12 +417,12 @@ const GroupLabelText = styled.div`
     margin-bottom: 8px;
 `;
 
-const NotificationRow = styled.div`
+const NotificationRow = styled.div<{ $clickable: boolean }>`
     display: flex;
     align-items: center;
     gap: 12px;
     padding: 8px 0;
-    cursor: pointer;
+    cursor: ${({ $clickable }) => ($clickable ? 'pointer' : 'default')};
 `;
 
 const NotificationMessage = styled.div`

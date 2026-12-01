@@ -23,6 +23,7 @@ import {
 import type { IdeaCard as IdeaCardData, IdeaDetail, Comment } from '@/mocks/ideaCards';
 import { useMyProfileStore } from '@/store/myProfileStore';
 import { getApiErrorMessage } from '@/utils/apiError';
+import { useFriendsRefreshStore } from '@/store/friendsRefreshStore';
 import type { Category } from '@/components/common/Tag';
 import Avatar from '@/components/common/Avatar';
 import Button from '@/components/common/Button';
@@ -81,6 +82,9 @@ function FriendsPage() {
     // 모달을 닫거나 다른 아이디어를 연 뒤에 늦게 도착한 응답은 무시하기 위한 번호
     const openIdeaSeqRef = useRef(0);
     const [openFriendMenuId, setOpenFriendMenuId] = useState<string | null>(null);
+    // 댓글/답글 알림으로 들어왔을 때 스크롤해서 표시할 댓글 번호
+    const [highlightCommentId, setHighlightCommentId] = useState<string | undefined>(undefined);
+    const friendsVersion = useFriendsRefreshStore((state) => state.version);
 
     const [searchParams, setSearchParams] = useSearchParams();
 
@@ -92,10 +96,11 @@ function FriendsPage() {
                 setIsLoadingFriends(false);
             })
             .catch(() => setFriendsError('친구 목록을 불러오지 못했어요'));
-    }, [friendsRetryCount]);
+    }, [friendsRetryCount, friendsVersion]);
 
     const handleOpenIdea = async (ideaId: string) => {
         const seq = ++openIdeaSeqRef.current;
+        setHighlightCommentId(undefined);
         setIsLoadingIdea(true);
         setOpenIdeaError(null);
         try {
@@ -110,38 +115,55 @@ function FriendsPage() {
         }
     };
 
-    // 알림/마이페이지에서 "친구 아이디어 페이지로 이동" 클릭 시 ?friendId=xxx(&ideaId=yyy)로 들어오면
-    // 목록이 로드된 뒤 해당 친구를 자동으로 선택하고, ideaId가 함께 있으면 해당 아이디어 상세 모달까지 자동으로 염
-    // (friends가 비동기로 로드되는 외부 데이터라 렌더 중 파생 계산으로는 대체할 수 없어 effect에서 동기화함)
+    // 알림/마이페이지에서 넘어온 경우의 처리
+    // - ?friendId=xxx(&ideaId=yyy): 해당 친구를 선택하고, ideaId가 있으면 아이디어 상세 모달도 엶
+    // - ?ideaId=yyy&openComments=1&commentId=zzz: (답글 알림) 아이디어 모달을 댓글창까지 열어서 보여줌
+    // 친구 화면에 이미 있는 상태에서 알림을 눌러도 동작해야 해서 주소가 바뀔 때마다 확인함
     useEffect(() => {
         const friendId = searchParams.get('friendId');
-        if (!friendId || friends.length === 0) return;
+        const ideaId = searchParams.get('ideaId');
+        if (!friendId && !ideaId) return;
 
-        const target = friends.find((friend) => friend.id === friendId);
-        if (target) {
-            // eslint-disable-next-line react-hooks/set-state-in-effect
-            setSelectedFriend(target);
-            setIdeaCategory('');
-            setIdeaSort('최신 순');
-            setIdeaSortTouched(false);
-
-            const ideaId = searchParams.get('ideaId');
-            if (ideaId) {
-                handleOpenIdea(ideaId);
-            }
-        }
+        const openComments = searchParams.get('openComments');
+        const commentId = searchParams.get('commentId') ?? undefined;
 
         setSearchParams(
             (prev) => {
                 const next = new URLSearchParams(prev);
-                next.delete('friendId');
-                next.delete('ideaId');
+                ['friendId', 'ideaId', 'openComments', 'commentId'].forEach((key) => next.delete(key));
                 return next;
             },
             { replace: true },
         );
+
+        if (!friendId) {
+            if (!ideaId) return;
+            // eslint-disable-next-line react-hooks/set-state-in-effect
+            handleOpenIdea(ideaId);
+            setHighlightCommentId(commentId);
+            setIsCommentDrawerOpen(!!openComments);
+            return;
+        }
+
+        // 방금 친구가 된 사람도 찾을 수 있게 친구 목록을 새로 불러온 뒤 선택함 (실패 안내는 위 목록 조회가 담당)
+        fetchMockFriends()
+            .then((list) => {
+                setFriendsError(null);
+                setFriends(list);
+                setIsLoadingFriends(false);
+
+                const target = list.find((friend) => friend.id === friendId);
+                if (!target) return;
+
+                setSelectedFriend(target);
+                setIdeaCategory('');
+                setIdeaSort('최신 순');
+                setIdeaSortTouched(false);
+                if (ideaId) handleOpenIdea(ideaId);
+            })
+            .catch(() => {});
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [friends]);
+    }, [searchParams]);
 
     const ideasKey = selectedFriend ? `${selectedFriend.id}|${ideaCategory}|${ideaSort}` : null;
     const isLoadingIdeas = !!selectedFriend && loadedIdeasKey !== ideasKey;
@@ -251,6 +273,7 @@ function FriendsPage() {
     const handleCloseIdeaModal = () => {
         openIdeaSeqRef.current += 1;
         setOpenIdea(null);
+        setHighlightCommentId(undefined);
         setIsCommentDrawerOpen(false);
         setOpenIdeaError(null);
         setIsLoadingIdea(false);
@@ -498,6 +521,8 @@ function FriendsPage() {
                                 </CommentDrawerTitleRow>
                             </CommentDrawerHeader>
                             <FriendCommentSection
+                                key={`${openIdea.id}-${highlightCommentId ?? ''}`}
+                                highlightCommentId={highlightCommentId}
                                 onError={setFailedMessage}
                                 ideaId={openIdea.id}
                                 comments={openIdea.comments}
@@ -1053,11 +1078,12 @@ const ReactionIcon = styled.img`
 interface FriendCommentSectionProps {
     ideaId: string;
     comments: Comment[];
+    highlightCommentId?: string;
     onCommentsChange: (comments: Comment[], countDelta: number) => void;
     onError: (message: string) => void;
 }
 
-function FriendCommentSection({ ideaId, comments, onCommentsChange, onError }: FriendCommentSectionProps) {
+function FriendCommentSection({ ideaId, comments, highlightCommentId, onCommentsChange, onError }: FriendCommentSectionProps) {
     const profile = useMyProfileStore((state) => state.profile);
     const isMine = (authorId?: number) =>
         profile !== null && authorId !== undefined && authorId === profile.memberId;
@@ -1065,7 +1091,22 @@ function FriendCommentSection({ ideaId, comments, onCommentsChange, onError }: F
     const [openReplyCommentId, setOpenReplyCommentId] = useState<string | null>(null);
     const [replyInput, setReplyInput] = useState('');
     const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+    const [activeHighlightId, setActiveHighlightId] = useState(highlightCommentId);
     const isBusyRef = useRef(false);
+    const commentRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+    // 알림으로 들어온 경우 댓글창이 다 올라온 뒤 해당 댓글로 스크롤하고, 잠시 후 표시를 지움
+    useEffect(() => {
+        if (!highlightCommentId) return;
+        const scrollTimer = setTimeout(() => {
+            commentRefs.current[highlightCommentId]?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 350);
+        const clearTimer = setTimeout(() => setActiveHighlightId(undefined), 2500);
+        return () => {
+            clearTimeout(scrollTimer);
+            clearTimeout(clearTimer);
+        };
+    }, [highlightCommentId]);
 
     // 연타로 같은 요청이 여러 번 나가는 걸 막고, 실패하면 안내 모달을 띄움
     const runGuarded = async (action: () => Promise<void>, failMessage: string) => {
@@ -1140,7 +1181,13 @@ function FriendCommentSection({ ideaId, comments, onCommentsChange, onError }: F
             <CommentDrawerBody>
                 {comments.length === 0 && <EmptyResultText>아직 댓글이 없어요</EmptyResultText>}
                 {comments.map((comment) => (
-                    <CommentItem key={comment.id}>
+                    <CommentItem
+                        key={comment.id}
+                        ref={(el) => {
+                            commentRefs.current[comment.id] = el;
+                        }}
+                        $highlight={comment.id === activeHighlightId}
+                    >
                         <Avatar size="xs" src={comment.authorProfileImageUrl} />
                         <CommentBody>
                             <CommentHeader>
@@ -1160,7 +1207,13 @@ function FriendCommentSection({ ideaId, comments, onCommentsChange, onError }: F
                             </CommentActions>
 
                             {comment.replies.map((reply) => (
-                                <ReplyItem key={reply.id}>
+                                <ReplyItem
+                                    key={reply.id}
+                                    ref={(el) => {
+                                        commentRefs.current[reply.id] = el;
+                                    }}
+                                    $highlight={reply.id === activeHighlightId}
+                                >
                                     <Avatar size="xs" src={reply.authorProfileImageUrl} />
                                     <CommentBody>
                                         <CommentHeader>
@@ -1312,10 +1365,13 @@ const CommentDrawerInputRow = styled.div`
     align-items: center;
 `;
 
-const CommentItem = styled.div`
+const CommentItem = styled.div<{ $highlight?: boolean }>`
     position: relative;
     display: flex;
     gap: 10px;
+    border-radius: ${tokens.radius.xs};
+    background-color: ${({ $highlight }) => ($highlight ? '#FFF6D9' : 'transparent')};
+    transition: background-color 1s ease;
 `;
 
 const CommentBody = styled.div`
@@ -1349,11 +1405,14 @@ const CommentActions = styled.div`
     margin-top: 6px;
 `;
 
-const ReplyItem = styled.div`
+const ReplyItem = styled.div<{ $highlight?: boolean }>`
     display: flex;
     gap: 10px;
     margin-top: 12px;
     margin-left: 20px;
+    border-radius: ${tokens.radius.xs};
+    background-color: ${({ $highlight }) => ($highlight ? '#FFF6D9' : 'transparent')};
+    transition: background-color 1s ease;
 `;
 
 const ReplyInputRow = styled.div`

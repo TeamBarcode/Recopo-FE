@@ -1,3 +1,14 @@
+import { formatMockDate } from './ideaCards';
+
+import { getIdeas } from '@/api/idea';
+import {
+    getNotifications,
+    patchAllNotificationsRead,
+    patchNotificationRead,
+} from '@/api/notifications';
+import type { NotificationResponse } from '@/api/notifications';
+import { parseServerDate } from '@/utils/date';
+
 // ===== 타입 =====
 export interface Notification {
     id: string;
@@ -7,131 +18,92 @@ export interface Notification {
         | 'IDEA_LIKED'
         | 'IDEA_COMMENTED'
         | 'REPLY_ADDED';
-    isRead: boolean;
     actorNickname: string;
-    actorUserId?: string; // FRIEND_REQUEST_RECEIVED 확인 모달 문구용 (@아이디)
     actorProfileImageUrl?: string;
-    createdAt: string;
+    createdAt: string; // YYYY.MM.DD
     relatedRequestId?: string; // FRIEND_REQUEST_RECEIVED 수락/거절용
     friendId?: string; // FRIEND_REQUEST_ACCEPTED 클릭 시 이동할 친구 id
     ideaId?: string; // IDEA_LIKED / IDEA_COMMENTED / REPLY_ADDED 클릭 시 이동할 아이디어 id
     commentId?: string; // IDEA_COMMENTED / REPLY_ADDED 클릭 시 스크롤될 댓글 id
     ideaTitle?: string; // IDEA_LIKED 표시용
-    commentContent?: string; // IDEA_COMMENTED / REPLY_ADDED 표시용
 }
 
-// ===== mock 데이터 =====
-// createdAt은 오늘(2026.08.16) 기준 오늘/어제/그저께/최근 7일/예전 5개 그룹이 전부 나오도록 분산시킴
-export const mockNotifications: Notification[] = [
-  {
-    id: 'n1',
-    type: 'FRIEND_REQUEST_ACCEPTED',
-    isRead: false,
-    actorNickname: '어피치',
-    friendId: 'friend2',
-    createdAt: '2026.08.16',
-  },
-  {
-    id: 'n2',
-    type: 'FRIEND_REQUEST_RECEIVED',
-    isRead: false,
-    actorNickname: '힘들다',
-    actorUserId: 'himdeulda',
-    relatedRequestId: 'request_1',
-    createdAt: '2026.08.15',
-  },
-  {
-    id: 'n3',
-    type: 'IDEA_LIKED',
-    isRead: false,
-    actorNickname: '어피치',
-    ideaId: 'idea1',
-    ideaTitle: 'React Todo 앱',
-    createdAt: '2026.08.15',
-  },
-  {
-    id: 'n4',
-    type: 'IDEA_COMMENTED',
-    isRead: false,
-    actorNickname: '태영',
-    ideaId: 'idea1',
-    commentId: 'comment2',
-    commentContent: '좋다',
-    createdAt: '2026.08.14',
-  },
-  {
-    id: 'n5',
-    type: 'REPLY_ADDED',
-    isRead: false,
-    actorNickname: 'himdleda',
-    ideaId: 'idea1',
-    commentId: 'comment1',
-    commentContent: '감사해요',
-    createdAt: '2026.08.10',
-  },
-  {
-    id: 'n6',
-    type: 'REPLY_ADDED',
-    isRead: false,
-    actorNickname: 'himdleda',
-    ideaId: 'idea1',
-    commentId: 'comment1',
-    commentContent: '굿',
-    createdAt: '2026.08.09',
-  },
-  {
-    id: 'n7',
-    type: 'IDEA_COMMENTED',
-    isRead: false,
-    actorNickname: '지원',
-    ideaId: 'idea1',
-    commentId: 'comment1',
-    commentContent: '오 이거 좋은데?',
-    createdAt: '2026.07.20',
-  },
-];
+const typeMap = {
+    LIKE: 'IDEA_LIKED',
+    COMMENT: 'IDEA_COMMENTED',
+    REPLY: 'REPLY_ADDED',
+    FRIEND_REQUEST: 'FRIEND_REQUEST_RECEIVED',
+    FRIEND_REQUEST_ACCEPTED: 'FRIEND_REQUEST_ACCEPTED',
+} as const;
 
-// 안 읽은 알림이 하나라도 있는지를 true/false로 알려주는 함수
-// (읽은/확인한 알림은 목록에서 아예 제거되는 구조라, 남아있는 알림은 전부 안 읽은 상태임)
-export const hasUnreadNotification = (): boolean => {
-    return mockNotifications.length > 0;
+const mapNotification = (item: NotificationResponse): Notification => {
+    const isIdeaTarget = item.type === 'LIKE' || item.type === 'COMMENT' || item.type === 'REPLY';
+
+    return {
+        id: String(item.notificationId),
+        type: typeMap[item.type],
+        actorNickname: item.actorNickname,
+        actorProfileImageUrl: item.actorProfileImageUrl ?? undefined,
+        createdAt: formatMockDate(parseServerDate(item.createdAt)),
+        relatedRequestId: item.type === 'FRIEND_REQUEST' ? String(item.targetId) : undefined,
+        friendId: item.type === 'FRIEND_REQUEST_ACCEPTED' ? String(item.actorId) : undefined,
+        ideaId: isIdeaTarget ? String(item.targetId) : undefined,
+        commentId: item.commentId ? String(item.commentId) : undefined,
+        // 아이디어 제목은 따로 오지 않고 좋아요 안내 문장의 「 」 안에만 있음
+        ideaTitle: item.type === 'LIKE' ? item.content.match(/「(.*)」/)?.[1] : undefined,
+    };
 };
 
-// ===== 알림 목록 조회 (더 보기용) =====
-export const fetchMockNotifications = async (
-  page: number = 1,
-  pageSize: number = 5
-): Promise<{ notifications: Notification[]; hasMore: boolean }> => {
-  await new Promise((r) => setTimeout(r, 300));
+// ===== 알림 목록 조회 =====
+// 안 읽은 알림만 보여줌. 단, 친구 요청은 수락/거절할 곳이 알림창뿐이라 읽음 처리돼도 계속 보여줌
+// (수락/거절/취소하면 서버가 그 알림을 지움)
+export const fetchMockNotifications = async (): Promise<Notification[]> => {
+    const notifications = await getNotifications();
 
-  const start = (page - 1) * pageSize;
-  const end = start + pageSize;
-  const sliced = mockNotifications.slice(start, end);
-
-  return {
-    notifications: sliced,
-    hasMore: end < mockNotifications.length,
-  };
+    return notifications
+        .filter((item) => !item.read || item.type === 'FRIEND_REQUEST')
+        .map(mapNotification);
 };
 
-// ===== 알림 확인(클릭 또는 모두읽음) — 목록에서 완전히 제거됨 =====
-export const markMockNotificationRead = async (
-  notificationId: string
-): Promise<{ success: boolean }> => {
-  await new Promise((r) => setTimeout(r, 150));
+// ===== 가장 최근의 안 읽은 알림 번호 (헤더의 빨간 점용, 없으면 null) =====
+export const fetchLatestUnreadNotificationId = async (): Promise<number | null> => {
+    const ids = (await getNotifications())
+        .filter((item) => !item.read)
+        .map((item) => item.notificationId);
 
-  const index = mockNotifications.findIndex((n) => n.id === notificationId);
-  if (index === -1) {
-    throw { message: '존재하지 않는 알림이에요' };
-  }
-  mockNotifications.splice(index, 1);
-
-  return { success: true };
+    return ids.length > 0 ? Math.max(...ids) : null;
 };
 
-// ===== 모든 알림 확인(모두 읽음 버튼) =====
-export const markAllMockNotificationsRead = async (): Promise<{ success: boolean }> => {
-  await new Promise((r) => setTimeout(r, 150));
-  mockNotifications.length = 0;
-  return { success: true };
+// ===== 알림을 눌렀을 때 이동할 주소 =====
+export const getMockNotificationPath = async (notification: Notification): Promise<string | null> => {
+    const { type, friendId, ideaId, commentId } = notification;
+
+    if (type === 'FRIEND_REQUEST_ACCEPTED') {
+        return friendId ? `/friends?friendId=${friendId}` : null;
+    }
+    if (!ideaId) return null;
+    if (type === 'IDEA_LIKED') return `/ideas/${ideaId}`;
+
+    const commentQuery = `openComments=1${commentId ? `&commentId=${commentId}` : ''}`;
+
+    // 답글 알림은 내가 친구의 아이디어에 단 댓글에도 올 수 있음. 아이디어 응답에 작성자 정보가 없어서
+    // 내 아이디어 목록에 있는지로 판단하고, 남의 아이디어면 친구 화면에서 열어줌
+    if (type === 'REPLY_ADDED') {
+        const myIdeas = await getIdeas();
+        if (!myIdeas.some((idea) => String(idea.ideaId) === ideaId)) {
+            return `/friends?ideaId=${ideaId}&${commentQuery}`;
+        }
+    }
+
+    return `/ideas/${ideaId}?${commentQuery}`;
+};
+
+// ===== 알림 하나 읽음 처리 =====
+export const markMockNotificationRead = async (notificationId: string): Promise<void> => {
+    await patchNotificationRead(Number(notificationId));
+};
+
+// ===== 모두 읽음 처리 =====
+export const markAllMockNotificationsRead = async (): Promise<void> => {
+    await patchAllNotificationsRead();
 };

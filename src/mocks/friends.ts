@@ -8,6 +8,8 @@ import {
   getFriends,
   getReceivedFriendRequests,
   getSentFriendRequests,
+  patchAcceptFriendRequest,
+  patchRejectFriendRequest,
   postFriendRequest,
 } from '@/api/friends';
 import { getMemberSearch } from '@/api/member';
@@ -134,18 +136,10 @@ export const cancelMockFriendRequest = async (
 };
 
 // ===== 친구 요청 수락/거절 (알림에서) =====
-// TODO: 알림 연동 때 실제 API(patchAccept/RejectFriendRequest)로 바꿈 — 지금 알림 목록은 아직 mock
-export const acceptMockFriendRequest = async (
-  _requestId: string,
-  _requester: { userId: string; nickname: string; profileImageUrl?: string },
-): Promise<{ success: boolean }> => {
-  await new Promise((r) => setTimeout(r, 300));
-  return { success: true };
+export const acceptMockFriendRequest = async (requestId: string): Promise<void> => {
+  await patchAcceptFriendRequest(Number(requestId));
 };
 
-export const rejectMockFriendRequest = async (
-  _requestId: string,
-): Promise<{ success: boolean }> => {
-  await new Promise((r) => setTimeout(r, 300));
-  return { success: true };
+export const rejectMockFriendRequest = async (requestId: string): Promise<void> => {
+  await patchRejectFriendRequest(Number(requestId));
 };
