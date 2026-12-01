@@ -125,22 +125,16 @@ export const deleteMember = async (): Promise<WithdrawResponse> => {
   return data;
 };
 
-// ===== 회원 검색 (친구 추가용) =====
+// ===== 회원 검색 (친구 추가용, 닉네임 기준 최대 20명, 나는 제외) =====
 export interface SearchedMember {
   memberId: number;
   nickname: string;
-  profileImageUrl: string;
-  // 명세 예시엔 'NONE'만 나와있어서 다른 값(요청됨/이미 친구 등)의 정확한 문자열은 확인 필요
-  friendStatus: string;
+  profileImageUrl: string | null;
 }
 
-export interface MemberSearchResponse {
-  members: SearchedMember[];
-}
-
-export const getMemberSearch = async (nickname: string): Promise<MemberSearchResponse> => {
-  const { data } = await apiClient.get<MemberSearchResponse>('/api/members/search', {
-    params: { nickname },
+export const getMemberSearch = async (keyword: string): Promise<SearchedMember[]> => {
+  const { data } = await apiClient.get<SearchedMember[]>('/api/members/search', {
+    params: { keyword },
   });
   return data;
 };

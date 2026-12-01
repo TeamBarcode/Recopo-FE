@@ -7,7 +7,6 @@ import { getIdeas, getIdea, updateIdea, deleteIdea, saveIdeaFromCard } from '@/a
 import type { Idea as ApiIdea, IdeaRecommendation } from '@/api/idea';
 import { toCategoryCode, toCategoryLabel } from '@/utils/category';
 import { parseServerDate } from '@/utils/date';
-import { useMyProfileStore } from '@/store/myProfileStore';
 import axios from 'axios';
 import {
   postIdeaLike,
@@ -15,9 +14,8 @@ import {
   getIdeaComments,
   postIdeaComment,
   deleteComment,
-  postCommentReply,
 } from '@/api/social';
-import type { Comment as ApiComment, Reply as ApiReply } from '@/api/social';
+import type { Comment as ApiComment, CommentResponse as ApiReply } from '@/api/social';
 
 // 다른 시드 데이터('2026.06.24' 등)와 형식을 맞추기 위한 헬퍼
 export const formatMockDate = (date: Date) => {
@@ -326,7 +324,7 @@ const parseTechStack = (techStack?: string): string[] =>
         .filter(Boolean)
     : [];
 
-const mapApiIdeaToCard = (idea: ApiIdea): IdeaCard => ({
+export const mapApiIdeaToCard = (idea: ApiIdea): IdeaCard => ({
   id: String(idea.ideaId),
   // TODO(2차): 응답에 작성자 정보가 없어서 임시로 내 계정으로 고정함.
   // (친구 아이디어 목록은 이 값에 의존하지 않고 별도 엔드포인트(GET /friends/{friendId}/cards)를 쓰므로 영향 없음)
@@ -347,22 +345,17 @@ const mapApiIdeaToCard = (idea: ApiIdea): IdeaCard => ({
 });
 
 const mapApiReplyToReply = (reply: ApiReply): Reply => ({
-  id: String(reply.replyId),
-  authorId: reply.writerId,
-  authorNickname: reply.writerNickname,
-  authorProfileImageUrl: reply.writerProfileImageUrl,
+  id: String(reply.commentId),
+  authorId: reply.memberId,
+  authorNickname: reply.nickname,
+  authorProfileImageUrl: reply.profileImageUrl ?? undefined,
   content: reply.content,
   createdAt: formatMockDate(parseServerDate(reply.createdAt)),
 });
 
 const mapApiCommentToComment = (comment: ApiComment): Comment => ({
-  id: String(comment.commentId),
-  authorId: comment.writerId,
-  authorNickname: comment.writerNickname,
-  authorProfileImageUrl: comment.writerProfileImageUrl,
-  content: comment.content,
-  createdAt: formatMockDate(parseServerDate(comment.createdAt)),
-  replies: (comment.replies ?? []).map(mapApiReplyToReply),
+  ...mapApiReplyToReply(comment),
+  replies: comment.replies.map(mapApiReplyToReply),
 });
 
 // ===== 아이디어 목록 조회 (필터/검색/정렬 조합) =====
@@ -388,7 +381,7 @@ export const fetchMockIdeas = async (
 // ===== 아이디어 상세 조회 (id로 하나) =====
 export const fetchMockIdeaDetail = async (ideaId: string): Promise<IdeaDetail> => {
   try {
-    const [idea, commentsResponse] = await Promise.all([
+    const [idea, comments] = await Promise.all([
       getIdea(Number(ideaId)),
       getIdeaComments(Number(ideaId)),
     ]);
@@ -397,7 +390,7 @@ export const fetchMockIdeaDetail = async (ideaId: string): Promise<IdeaDetail> =
       ...mapApiIdeaToCard(idea),
       brainstormContent: idea.content,
       techStack: parseTechStack(idea.recommendation?.techStack),
-      comments: commentsResponse.comments.map(mapApiCommentToComment),
+      comments: comments.map(mapApiCommentToComment),
     };
   } catch (error) {
     const status = axios.isAxiosError(error) ? error.response?.status : undefined;
@@ -482,18 +475,7 @@ export interface CreateCommentRequest {
 export const createMockComment = async (request: CreateCommentRequest): Promise<Comment> => {
   const created = await postIdeaComment(Number(request.ideaId), { content: request.content });
 
-  const me = useMyProfileStore.getState().profile;
-
-  return {
-    id: String(created.commentId),
-    // 작성 응답도 작성자 번호가 writerId 또는 memberId로 올 수 있어 둘 다 읽음(없으면 내 번호)
-    authorId: created.writerId ?? (created as { memberId?: number }).memberId ?? me?.memberId,
-    authorNickname: me?.nickname ?? '',
-    authorProfileImageUrl: me?.profileImageUrl ?? undefined,
-    content: created.content,
-    createdAt: formatMockDate(parseServerDate(created.createdAt)),
-    replies: [],
-  };
+  return { ...mapApiReplyToReply(created), replies: [] };
 };
 
 // ===== 댓글 삭제 =====
@@ -504,21 +486,16 @@ export const deleteMockComment = async (commentId: string): Promise<{ success: b
 
 // ===== 답글 작성 =====
 export interface CreateReplyRequest {
+  ideaId: string;
   commentId: string;
   content: string;
 }
 
 export const createMockReply = async (request: CreateReplyRequest): Promise<Reply> => {
-  const created = await postCommentReply(Number(request.commentId), { content: request.content });
+  const created = await postIdeaComment(Number(request.ideaId), {
+    content: request.content,
+    parentCommentId: Number(request.commentId),
+  });
 
-  const me = useMyProfileStore.getState().profile;
-
-  return {
-    id: String(created.replyId),
-    authorId: created.writerId ?? (created as { memberId?: number }).memberId ?? me?.memberId,
-    authorNickname: me?.nickname ?? '',
-    authorProfileImageUrl: me?.profileImageUrl ?? undefined,
-    content: created.content,
-    createdAt: formatMockDate(parseServerDate(created.createdAt)),
-  };
+  return mapApiReplyToReply(created);
 };

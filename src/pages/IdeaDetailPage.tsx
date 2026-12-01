@@ -286,7 +286,7 @@ function CommentSection({ ideaId, comments, highlightCommentId, onCommentsChange
         if (!content) return;
 
         return runGuarded(async () => {
-            const created = await createMockReply({ commentId, content });
+            const created = await createMockReply({ ideaId, commentId, content });
             onCommentsChange(
                 comments.map((comment) =>
                     comment.id === commentId

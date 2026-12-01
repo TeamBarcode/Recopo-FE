@@ -17,9 +17,12 @@ import {
     createMockComment,
     deleteMockComment,
     createMockReply,
+    likeMockIdea,
+    unlikeMockIdea,
 } from '@/mocks/ideaCards';
 import type { IdeaCard as IdeaCardData, IdeaDetail, Comment } from '@/mocks/ideaCards';
-import { mockUser } from '@/mocks/user';
+import { useMyProfileStore } from '@/store/myProfileStore';
+import { getApiErrorMessage } from '@/utils/apiError';
 import type { Category } from '@/components/common/Tag';
 import Avatar from '@/components/common/Avatar';
 import Button from '@/components/common/Button';
@@ -68,18 +71,44 @@ function FriendsPage() {
 
     const [cancelTarget, setCancelTarget] = useState<SearchedUser | null>(null);
     const [deleteTarget, setDeleteTarget] = useState<Friend | null>(null);
-    const [isDeleteFriendFailedModalOpen, setIsDeleteFriendFailedModalOpen] = useState(false);
+    const [failedMessage, setFailedMessage] = useState<string | null>(null);
+    const [friendsError, setFriendsError] = useState<string | null>(null);
+    const [friendsRetryCount, setFriendsRetryCount] = useState(0);
+    const [ideasError, setIdeasError] = useState<string | null>(null);
     const isDeletingFriendRef = useRef(false);
+    const requestingUserIdsRef = useRef<Set<string>>(new Set());
+    const isLikingRef = useRef(false);
+    // 모달을 닫거나 다른 아이디어를 연 뒤에 늦게 도착한 응답은 무시하기 위한 번호
+    const openIdeaSeqRef = useRef(0);
     const [openFriendMenuId, setOpenFriendMenuId] = useState<string | null>(null);
 
     const [searchParams, setSearchParams] = useSearchParams();
 
     useEffect(() => {
-        fetchMockFriends().then((list) => {
-            setFriends(list);
-            setIsLoadingFriends(false);
-        });
-    }, []);
+        fetchMockFriends()
+            .then((list) => {
+                setFriendsError(null);
+                setFriends(list);
+                setIsLoadingFriends(false);
+            })
+            .catch(() => setFriendsError('친구 목록을 불러오지 못했어요'));
+    }, [friendsRetryCount]);
+
+    const handleOpenIdea = async (ideaId: string) => {
+        const seq = ++openIdeaSeqRef.current;
+        setIsLoadingIdea(true);
+        setOpenIdeaError(null);
+        try {
+            const detail = await fetchMockFriendIdeaDetail(ideaId);
+            if (openIdeaSeqRef.current === seq) setOpenIdea(detail);
+        } catch (err) {
+            if (openIdeaSeqRef.current === seq) {
+                setOpenIdeaError((err as { message?: string })?.message ?? '아이디어를 불러오지 못했어요');
+            }
+        } finally {
+            if (openIdeaSeqRef.current === seq) setIsLoadingIdea(false);
+        }
+    };
 
     // 알림/마이페이지에서 "친구 아이디어 페이지로 이동" 클릭 시 ?friendId=xxx(&ideaId=yyy)로 들어오면
     // 목록이 로드된 뒤 해당 친구를 자동으로 선택하고, ideaId가 함께 있으면 해당 아이디어 상세 모달까지 자동으로 염
@@ -120,18 +149,34 @@ function FriendsPage() {
     useEffect(() => {
         if (!selectedFriend || !ideasKey) return;
         const sortBy = ideaSort === '최신 순' ? 'latest' : ideaSort === '오래된 순' ? 'oldest' : ideaSort === '좋아요 순' ? 'popular' : undefined;
-        fetchMockFriendsIdeas(selectedFriend.id, ideaCategory || undefined, sortBy).then((ideas) => {
-            setFriendIdeas(ideas);
-            setLoadedIdeasKey(ideasKey);
-        });
+        // 친구나 필터를 빠르게 바꾸면 이전 요청의 응답은 버림
+        let isStale = false;
+        fetchMockFriendsIdeas(selectedFriend.id, ideaCategory || undefined, sortBy)
+            .then((ideas) => {
+                if (isStale) return;
+                setIdeasError(null);
+                setFriendIdeas(ideas);
+                setLoadedIdeasKey(ideasKey);
+            })
+            .catch(() => {
+                if (isStale) return;
+                setIdeasError('아이디어를 불러오지 못했어요');
+                setLoadedIdeasKey(ideasKey);
+            });
+        return () => {
+            isStale = true;
+        };
     }, [selectedFriend, ideaCategory, ideaSort, ideasKey]);
 
     const handleSearch = async (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
         const query = searchInput.trim();
         if (!query) return;
-        const results = await searchMockUsers(query);
-        setSearchResults(results);
+        try {
+            setSearchResults(await searchMockUsers(query));
+        } catch {
+            setFailedMessage('검색에 실패했어요.\n다시 시도해주세요');
+        }
     };
 
     const handleCloseSearch = () => {
@@ -139,28 +184,38 @@ function FriendsPage() {
         setSearchInput('');
     };
 
-    const handleSendRequest = async (targetUser: SearchedUser) => {
-        await sendMockFriendRequest(targetUser.userId);
+    const updateSearchedUser = (userId: string, changes: Partial<SearchedUser>) => {
         setSearchResults((prev) =>
-            prev
-                ? prev.map((user) =>
-                      user.id === targetUser.id ? { ...user, requestStatus: 'requested' } : user,
-                  )
-                : prev,
+            prev ? prev.map((user) => (user.id === userId ? { ...user, ...changes } : user)) : prev,
         );
     };
 
+    const handleSendRequest = async (targetUser: SearchedUser) => {
+        if (requestingUserIdsRef.current.has(targetUser.id)) return;
+        requestingUserIdsRef.current.add(targetUser.id);
+        try {
+            const requestId = await sendMockFriendRequest(targetUser.id);
+            updateSearchedUser(targetUser.id, { requestStatus: 'requested', requestId });
+        } catch (error) {
+            setFailedMessage(getApiErrorMessage(error, '친구 요청에 실패했어요.\n다시 시도해주세요'));
+        } finally {
+            requestingUserIdsRef.current.delete(targetUser.id);
+        }
+    };
+
     const handleConfirmCancelRequest = async () => {
-        if (!cancelTarget) return;
-        await cancelMockFriendRequest(cancelTarget.userId);
-        setSearchResults((prev) =>
-            prev
-                ? prev.map((user) =>
-                      user.id === cancelTarget.id ? { ...user, requestStatus: 'none' } : user,
-                  )
-                : prev,
-        );
+        const target = cancelTarget;
+        if (!target || requestingUserIdsRef.current.has(target.id)) return;
+        requestingUserIdsRef.current.add(target.id);
         setCancelTarget(null);
+        try {
+            await cancelMockFriendRequest(target.id, target.requestId);
+            updateSearchedUser(target.id, { requestStatus: 'none', requestId: undefined });
+        } catch (error) {
+            setFailedMessage(getApiErrorMessage(error, '요청 취소에 실패했어요.\n다시 시도해주세요'));
+        } finally {
+            requestingUserIdsRef.current.delete(target.id);
+        }
     };
 
     const handleSelectFriend = (friend: Friend) => {
@@ -181,8 +236,8 @@ function FriendsPage() {
                 setSelectedFriend(null);
                 setFriendIdeas([]);
             }
-        } catch {
-            setIsDeleteFriendFailedModalOpen(true);
+        } catch (error) {
+            setFailedMessage(getApiErrorMessage(error, '삭제에 실패했어요.\n다시 시도해주세요'));
         } finally {
             isDeletingFriendRef.current = false;
         }
@@ -193,33 +248,31 @@ function FriendsPage() {
         setOpenFriendMenuId(null);
     };
 
-    const handleOpenIdea = async (ideaId: string) => {
-        setIsLoadingIdea(true);
-        setOpenIdeaError(null);
-        try {
-            const detail = await fetchMockFriendIdeaDetail(ideaId);
-            setOpenIdea(detail);
-        } catch (err) {
-            setOpenIdeaError((err as { message?: string })?.message ?? '아이디어를 불러오지 못했어요');
-        } finally {
-            setIsLoadingIdea(false);
-        }
-    };
-
     const handleCloseIdeaModal = () => {
+        openIdeaSeqRef.current += 1;
         setOpenIdea(null);
         setIsCommentDrawerOpen(false);
         setOpenIdeaError(null);
         setIsLoadingIdea(false);
     };
 
-    // 좋아요 토글 mock API가 따로 없어서 로컬 상태에서만 반영
-    const handleToggleLike = () => {
-        setOpenIdea((prev) => {
-            if (!prev) return prev;
-            const likedByMe = !prev.likedByMe;
-            return { ...prev, likedByMe, likeCount: prev.likeCount + (likedByMe ? 1 : -1) };
-        });
+    const handleToggleLike = async () => {
+        if (!openIdea || isLikingRef.current) return;
+        isLikingRef.current = true;
+        const { id, likedByMe } = openIdea;
+        try {
+            const result = likedByMe ? await unlikeMockIdea(id) : await likeMockIdea(id);
+            setOpenIdea((prev) =>
+                prev?.id === id ? { ...prev, likedByMe: result.liked, likeCount: result.likeCount } : prev,
+            );
+            setFriendIdeas((prev) =>
+                prev.map((idea) => (idea.id === id ? { ...idea, likeCount: result.likeCount } : idea)),
+            );
+        } catch (error) {
+            setFailedMessage(getApiErrorMessage(error, '좋아요 처리에 실패했어요.\n다시 시도해주세요'));
+        } finally {
+            isLikingRef.current = false;
+        }
     };
 
     const recommendedRepo = openIdea?.recoBotResult[0];
@@ -255,7 +308,6 @@ function FriendsPage() {
                                         <Avatar size="sm" src={user.profileImageUrl} />
                                         <UserText>
                                             <UserNickname>{user.nickname}</UserNickname>
-                                            <UserId>@{user.userId}</UserId>
                                         </UserText>
                                         {user.requestStatus === 'none' && (
                                             <IconButton
@@ -270,7 +322,6 @@ function FriendsPage() {
                                                 요청됨
                                             </StatusButton>
                                         )}
-                                        {user.requestStatus === 'friend' && <StatusLabel>친구</StatusLabel>}
                                     </ResultRow>
                                 ))}
                                 {searchResults.length === 0 && <EmptyResultText>검색 결과가 없어요</EmptyResultText>}
@@ -280,7 +331,16 @@ function FriendsPage() {
                         <>
                             <PanelTitle>Friends ({friends.length})</PanelTitle>
                             <Divider />
-                            {isLoadingFriends && <Loading size={32} label="" minHeight="80px" />}
+                            {friendsError ? (
+                                <ErrorState
+                                    title={friendsError}
+                                    actionLabel="다시 시도"
+                                    onAction={() => setFriendsRetryCount((count) => count + 1)}
+                                    minHeight="120px"
+                                />
+                            ) : (
+                                isLoadingFriends && <Loading size={32} label="" minHeight="80px" />
+                            )}
                             <FriendListScroll>
                                 {!isLoadingFriends && friends.map((friend) => (
                                     <FriendRow key={friend.id} $active={selectedFriend?.id === friend.id}>
@@ -338,6 +398,8 @@ function FriendsPage() {
 
                         {isLoadingIdeas ? (
                             <Loading minHeight="480px" />
+                        ) : ideasError ? (
+                            <ErrorState title={ideasError} description="잠시 후 다시 시도해주세요" minHeight="480px" />
                         ) : friendIdeas.length > 0 ? (
                             <IdeaGrid>
                                 {friendIdeas.map((idea) => (
@@ -436,6 +498,7 @@ function FriendsPage() {
                                 </CommentDrawerTitleRow>
                             </CommentDrawerHeader>
                             <FriendCommentSection
+                                onError={setFailedMessage}
                                 ideaId={openIdea.id}
                                 comments={openIdea.comments}
                                 onCommentsChange={(comments, countDelta) =>
@@ -454,7 +517,7 @@ function FriendsPage() {
                 isOpen={!!cancelTarget}
                 onClose={() => setCancelTarget(null)}
                 onConfirm={handleConfirmCancelRequest}
-                message={cancelTarget ? `${cancelTarget.nickname}(@${cancelTarget.userId})님에게 보낸 친구 요청을 취소하시겠어요?` : ''}
+                message={cancelTarget ? `${cancelTarget.nickname}님에게 보낸 친구 요청을 취소하시겠어요?` : ''}
             />
             <Modal
                 type="confirm"
@@ -465,9 +528,9 @@ function FriendsPage() {
             />
             <Modal
                 type="confirm"
-                isOpen={isDeleteFriendFailedModalOpen}
-                onClose={() => setIsDeleteFriendFailedModalOpen(false)}
-                message={'삭제에 실패했어요.\n다시 시도해주세요'}
+                isOpen={failedMessage !== null}
+                onClose={() => setFailedMessage(null)}
+                message={failedMessage ?? ''}
                 cancelText="닫기"
             />
         </Wrapper>
@@ -677,20 +740,6 @@ const UserText = styled.div`
 
 const UserNickname = styled.div`
     font-size: ${tokens.fontSize.md};
-`;
-
-const UserId = styled.div`
-    font-size: ${tokens.fontSize.sm};
-    color: ${tokens.colors.text.extraLight};
-`;
-
-const StatusLabel = styled.span`
-    flex-shrink: 0;
-    font-size: ${tokens.fontSize.sm};
-    color: ${tokens.colors.text.extraLight};
-    background: ${tokens.colors.button.light};
-    padding: 4px 10px;
-    border-radius: 9999px;
 `;
 
 const StatusButton = styled.button`
@@ -1005,57 +1054,86 @@ interface FriendCommentSectionProps {
     ideaId: string;
     comments: Comment[];
     onCommentsChange: (comments: Comment[], countDelta: number) => void;
+    onError: (message: string) => void;
 }
 
-function FriendCommentSection({ ideaId, comments, onCommentsChange }: FriendCommentSectionProps) {
+function FriendCommentSection({ ideaId, comments, onCommentsChange, onError }: FriendCommentSectionProps) {
+    const profile = useMyProfileStore((state) => state.profile);
+    const isMine = (authorId?: number) =>
+        profile !== null && authorId !== undefined && authorId === profile.memberId;
     const [newComment, setNewComment] = useState('');
     const [openReplyCommentId, setOpenReplyCommentId] = useState<string | null>(null);
     const [replyInput, setReplyInput] = useState('');
     const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+    const isBusyRef = useRef(false);
 
-    const handleSubmitComment = async () => {
+    // 연타로 같은 요청이 여러 번 나가는 걸 막고, 실패하면 안내 모달을 띄움
+    const runGuarded = async (action: () => Promise<void>, failMessage: string) => {
+        if (isBusyRef.current) return;
+        isBusyRef.current = true;
+        try {
+            await action();
+        } catch (error) {
+            onError(getApiErrorMessage(error, failMessage));
+        } finally {
+            isBusyRef.current = false;
+        }
+    };
+
+    const handleSubmitComment = () => {
         const content = newComment.trim();
         if (!content) return;
 
-        const created = await createMockComment({ ideaId, content });
-        onCommentsChange([...comments, created], 1);
-        setNewComment('');
+        return runGuarded(async () => {
+            const created = await createMockComment({ ideaId, content });
+            onCommentsChange([...comments, created], 1);
+            setNewComment('');
+        }, '댓글 등록에 실패했어요.\n다시 시도해주세요');
     };
 
-    const handleDeleteComment = async (commentId: string) => {
-        await deleteMockComment(commentId);
-        onCommentsChange(comments.filter((comment) => comment.id !== commentId), -1);
-        setOpenMenuId(null);
-    };
+    const handleDeleteComment = (commentId: string) =>
+        runGuarded(async () => {
+            await deleteMockComment(commentId);
+            // 댓글을 지우면 서버에서 그 아래 답글도 같이 안 보이게 됨
+            const removed = comments.find((comment) => comment.id === commentId);
+            onCommentsChange(
+                comments.filter((comment) => comment.id !== commentId),
+                -(1 + (removed?.replies.length ?? 0)),
+            );
+            setOpenMenuId(null);
+        }, '댓글 삭제에 실패했어요.\n다시 시도해주세요');
 
-    const handleSubmitReply = async (commentId: string) => {
+    const handleSubmitReply = (commentId: string) => {
         const content = replyInput.trim();
         if (!content) return;
 
-        const created = await createMockReply({ commentId, content });
-        onCommentsChange(
-            comments.map((comment) =>
-                comment.id === commentId
-                    ? { ...comment, replies: [...comment.replies, created] }
-                    : comment,
-            ),
-            1,
-        );
-        setReplyInput('');
-        setOpenReplyCommentId(null);
+        return runGuarded(async () => {
+            const created = await createMockReply({ ideaId, commentId, content });
+            onCommentsChange(
+                comments.map((comment) =>
+                    comment.id === commentId
+                        ? { ...comment, replies: [...comment.replies, created] }
+                        : comment,
+                ),
+                1,
+            );
+            setReplyInput('');
+            setOpenReplyCommentId(null);
+        }, '답글 등록에 실패했어요.\n다시 시도해주세요');
     };
 
-    // 답글 삭제 mock API가 따로 없어서 로컬 상태에서만 제거
-    const handleDeleteReply = (commentId: string, replyId: string) => {
-        onCommentsChange(
-            comments.map((comment) =>
-                comment.id === commentId
-                    ? { ...comment, replies: comment.replies.filter((reply) => reply.id !== replyId) }
-                    : comment,
-            ),
-            -1,
-        );
-    };
+    const handleDeleteReply = (commentId: string, replyId: string) =>
+        runGuarded(async () => {
+            await deleteMockComment(replyId);
+            onCommentsChange(
+                comments.map((comment) =>
+                    comment.id === commentId
+                        ? { ...comment, replies: comment.replies.filter((reply) => reply.id !== replyId) }
+                        : comment,
+                ),
+                -1,
+            );
+        }, '답글 삭제에 실패했어요.\n다시 시도해주세요');
 
     return (
         <>
@@ -1090,7 +1168,7 @@ function FriendCommentSection({ ideaId, comments, onCommentsChange }: FriendComm
                                             <CommentDate>{reply.createdAt}</CommentDate>
                                         </CommentHeader>
                                         <CommentContent>{reply.content}</CommentContent>
-                                        {reply.authorNickname === mockUser.nickname && (
+                                        {isMine(reply.authorId) && (
                                             <CommentActions>
                                                 <Button
                                                     variant="text"
@@ -1106,7 +1184,7 @@ function FriendCommentSection({ ideaId, comments, onCommentsChange }: FriendComm
 
                             {openReplyCommentId === comment.id && (
                                 <ReplyInputRow>
-                                    <Avatar size="xs" src={mockUser.profileImageUrl} />
+                                    <Avatar size="xs" src={profile?.profileImageUrl ?? undefined} />
                                     <PillInput
                                         value={replyInput}
                                         onChange={(e) => setReplyInput(e.target.value)}
@@ -1124,7 +1202,7 @@ function FriendCommentSection({ ideaId, comments, onCommentsChange }: FriendComm
                                 </ReplyInputRow>
                             )}
                         </CommentBody>
-                        {comment.authorNickname === mockUser.nickname && (
+                        {isMine(comment.authorId) && (
                             <CommentMenuWrapper>
                                 <CommentMenuButton
                                     type="button"
@@ -1145,7 +1223,7 @@ function FriendCommentSection({ ideaId, comments, onCommentsChange }: FriendComm
             </CommentDrawerBody>
 
             <CommentDrawerInputRow>
-                <Avatar size="xs" src={mockUser.profileImageUrl} />
+                <Avatar size="xs" src={profile?.profileImageUrl ?? undefined} />
                 <PillInput
                     value={newComment}
                     onChange={(e) => setNewComment(e.target.value)}
