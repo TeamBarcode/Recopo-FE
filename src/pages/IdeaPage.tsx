@@ -77,7 +77,7 @@ function IdeaPage() {
               />
             </Filters>
             <SearchForm onSubmit={handleSearch} role="search">
-              <SearchInput value={searchInput} onChange={(event) => setSearchInput(event.target.value)} placeholder="해시태그 검색" aria-label="아이디어 검색" />
+              <SearchInput value={searchInput} onChange={(event) => setSearchInput(event.target.value)} placeholder="제목 또는 해시태그 검색" aria-label="아이디어 검색" />
               <SearchButton type="submit" aria-label="검색"><img src={searchIcon} alt="" /></SearchButton>
             </SearchForm>
           </FilterGroup>
@@ -105,7 +105,7 @@ function IdeaPage() {
               <EmptyTitle>{searchEmpty ? '검색 결과 없음' : '아이디어가 없어요!'}</EmptyTitle>
               {!searchEmpty && <EmptyDescription><strong>Recobot</strong>과 함께 브레인스토밍 카드를<br />아이디어로 만들어 보세요</EmptyDescription>}
             </EmptyCard>
-            {searchEmpty && <SearchEmptyDescription>해당 검색어와 일치하는 해시태그가 없습니다</SearchEmptyDescription>}
+            {searchEmpty && <SearchEmptyDescription>해당 검색어와 일치하는 제목 또는 태그가 없습니다</SearchEmptyDescription>}
           </EmptyArea>
         )}
       </ContentArea>
